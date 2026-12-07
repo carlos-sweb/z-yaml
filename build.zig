@@ -5,9 +5,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const zvalue_dep = b.dependency("zvalue", .{ .target = target, .optimize = optimize });
-    const znumber_dep = b.dependency("znumber", .{ .target = target, .optimize = optimize });
     const zvalue_module = zvalue_dep.module("zvalue");
-    const znumber_module = znumber_dep.module("znumber");
 
     const zyaml_module = b.addModule("zyaml", .{
         .root_source_file = b.path("src/zyaml.zig"),
@@ -15,7 +13,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     zyaml_module.addImport("zvalue", zvalue_module);
-    zyaml_module.addImport("znumber", znumber_module);
 
     const docs_library = b.addLibrary(.{
         .name = "zyaml",
@@ -35,6 +32,7 @@ pub fn build(b: *std.Build) void {
         "tests/parse_test.zig",
         "tests/stringify_test.zig",
         "tests/roundtrip_test.zig",
+        "tests/hardening_tests.zig",
     };
 
     inline for (test_files) |test_file| {
@@ -53,8 +51,6 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_unit_tests.step);
     }
 
-    // Also run the tests inlined in src/zyaml.zig itself (currently none,
-    // kept for parity with the other z-* repos' pattern).
     const src_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/zyaml.zig"),
@@ -63,9 +59,43 @@ pub fn build(b: *std.Build) void {
         }),
     });
     src_tests.root_module.addImport("zvalue", zvalue_module);
-    src_tests.root_module.addImport("znumber", znumber_module);
     const run_src_tests = b.addRunArtifact(src_tests);
     test_step.dependOn(&run_src_tests.step);
+
+    // Cross-engine benchmark harness (bench/compare/zyaml_bench.zig).
+    // Links libc ONLY on the benchmark binary so std.heap.c_allocator matches
+    // glibc malloc used by libyaml, rapidyaml, and serde_yaml_ng; zyaml remains pure Zig.
+    const xbench_mod = b.createModule(.{
+        .root_source_file = b.path("bench/compare/zyaml_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    xbench_mod.addImport("zyaml", zyaml_module);
+    xbench_mod.addImport("zvalue", zvalue_module);
+    const xbench_exe = b.addExecutable(.{
+        .name = "zyaml_xbench",
+        .root_module = xbench_mod,
+    });
+    const install_xbench = b.addInstallArtifact(xbench_exe, .{});
+    const xbench_step = b.step("xbench", "Build the cross-engine YAML benchmark binary");
+    xbench_step.dependOn(&install_xbench.step);
+
+    // Official yaml/yaml-test-suite conformance adapter (bench/compare/zyaml_yamltest.zig).
+    const yamltest_mod = b.createModule(.{
+        .root_source_file = b.path("bench/compare/zyaml_yamltest.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    yamltest_mod.addImport("zyaml", zyaml_module);
+    const yamltest_exe = b.addExecutable(.{
+        .name = "zyaml_yamltest",
+        .root_module = yamltest_mod,
+    });
+    const install_yamltest = b.addInstallArtifact(yamltest_exe, .{});
+    const yamltest_step = b.step("yamltest", "Build the yaml-test-suite conformance decoder binary");
+    yamltest_step.dependOn(&install_yamltest.step);
 
     b.default_step = test_step;
 }

@@ -4,6 +4,15 @@ zig-out/
 zig-cache/
 zig-pkg/
 
+# Cross-engine benchmark downloads, compiled binaries, corpora & raw outputs
+bench/compare/.deps/
+bench/compare/bin/
+bench/compare/corpus/
+bench/compare/raw/
+bench/compare/rust_yaml/target/
+bench/compare/rust_yaml/Cargo.lock
+bench/compare/go_yaml/go.sum
+
 # Editor files
 *.swp
 *.swo

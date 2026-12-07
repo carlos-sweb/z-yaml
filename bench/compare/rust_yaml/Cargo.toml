@@ -1,0 +1,12 @@
+[package]
+name = "yaml_rs_bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_yaml_ng = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
