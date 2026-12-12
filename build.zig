@@ -135,6 +135,7 @@ pub fn build(b: *std.Build) void {
                 .root_module = plugin_dyn_mod,
                 .linkage = .dynamic,
             });
+            shared_lib.linker_allow_shlib_undefined = true;
             const install_shared = b.addInstallArtifact(shared_lib, .{});
             lib_step.dependOn(&install_shared.step);
         }
