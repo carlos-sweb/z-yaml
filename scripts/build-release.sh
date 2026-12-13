@@ -34,7 +34,7 @@ mkdir -p "$DIST_DIR"
 STAGE="${DIST_DIR}/stage"
 mkdir -p "${STAGE}/lib"
 
-echo "=== Building libzyaml ${TAG} (9 static + 5 dynamic targets, ReleaseFast) ==="
+echo "=== Building libzyaml ${TAG} (9 static + 3 Linux dynamic .so, ReleaseFast) ==="
 
 for target in "${STATIC_TARGETS[@]}"; do
   echo "--> [${target}] Building libzyaml.a..."
@@ -63,15 +63,6 @@ for target in "${WINDOWS_TARGETS[@]}"; do
   zig build lib -Dlinkage=static -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
   mkdir -p "${STAGE}/lib/${target}"
   cp -a "${PREFIX}/lib"/*zyaml* "${STAGE}/lib/${target}/"
-  rm -rf "${PREFIX}"
-
-  echo "--> [${target}] Building dynamic zyaml.dll..."
-  PREFIX="${DIST_DIR}/p-${target}-dyn"
-  rm -rf "${PREFIX}"
-  zig build lib -Dlinkage=dynamic -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
-  mkdir -p "${STAGE}/lib/${target}-shared"
-  [ -d "${PREFIX}/bin" ] && cp -a "${PREFIX}/bin"/*zyaml* "${STAGE}/lib/${target}-shared/" || true
-  [ -d "${PREFIX}/lib" ] && cp -a "${PREFIX}/lib"/*zyaml* "${STAGE}/lib/${target}-shared/" || true
   rm -rf "${PREFIX}"
 done
 
