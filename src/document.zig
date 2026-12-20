@@ -23,6 +23,9 @@ const Allocator = std.mem.Allocator;
 const simd = @import("simd.zig");
 const number_parse = @import("number_parse.zig");
 const number_fmt = @import("number_fmt.zig");
+pub const diagnostic = @import("diagnostic.zig");
+pub const Diagnostic = diagnostic.Diagnostic;
+pub const ErrorCode = diagnostic.ErrorCode;
 
 /// Errors reported while parsing, validating, or serializing YAML documents.
 pub const YamlError = error{
@@ -48,7 +51,29 @@ pub const DEFAULT_MAX_ALIAS_EXPANSIONS: u32 = 10_000;
 pub const ParseOptions = struct {
     max_depth: u32 = DEFAULT_MAX_DEPTH,
     max_alias_expansions: u32 = DEFAULT_MAX_ALIAS_EXPANSIONS,
+    /// Optional out-parameter populated only when parsing/validation fails
+    /// (zero overhead on the success hot path).
+    diagnostic: ?*Diagnostic = null,
 };
+
+pub fn errorToCode(err: YamlError) ErrorCode {
+    return switch (err) {
+        YamlError.TabIndentation => .tab_indentation,
+        YamlError.UnsupportedBlockScalar => .unsupported_block_scalar,
+        YamlError.UnsupportedFeature => .unsupported_feature,
+        YamlError.UnexpectedToken => .unexpected_token,
+        YamlError.UnexpectedEnd => .unexpected_end,
+        YamlError.UnterminatedString => .unterminated_string,
+        YamlError.InvalidEscape => .invalid_escape,
+        YamlError.BadIndentation => .bad_indentation,
+        YamlError.DepthExceeded => .depth_exceeded,
+        YamlError.CircularStructure => .circular_structure,
+        YamlError.AliasLimitExceeded => .alias_limit_exceeded,
+        YamlError.UnknownAlias => .unknown_alias,
+        YamlError.InvalidUtf8 => .invalid_utf8,
+        YamlError.OutOfMemory => .out_of_memory,
+    };
+}
 
 pub const Tag = enum(u4) {
     null_val = 0,
@@ -201,19 +226,35 @@ pub const Document = struct {
     }
 
     fn parseInternal(allocator: Allocator, input: []const u8, options: ParseOptions, parse_all: bool) YamlError!Document {
+        if (options.diagnostic) |d| d.* = .{};
+
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
         const aa = arena.allocator();
 
         // Strip UTF-8 BOM if present at stream start.
         var src = input;
+        var bom_shift: usize = 0;
         if (src.len >= 3 and src[0] == 0xEF and src[1] == 0xBB and src[2] == 0xBF) {
             src = src[3..];
+            bom_shift = 3;
         }
-        if (!simd.isValidUtf8(src)) return YamlError.InvalidUtf8;
+        if (!simd.isValidUtf8(src)) {
+            if (options.diagnostic) |d| {
+                const bad_off = bom_shift + diagnostic.findInvalidUtf8Offset(src);
+                d.* = Diagnostic.fromErrorCode(.invalid_utf8, input, bad_off);
+            }
+            return YamlError.InvalidUtf8;
+        }
 
-        const padded_len = std.math.add(usize, src.len, simd.PAD_BYTES) catch return YamlError.OutOfMemory;
-        const padded = try aa.alloc(u8, padded_len);
+        const padded_len = std.math.add(usize, src.len, simd.PAD_BYTES) catch {
+            if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+            return YamlError.OutOfMemory;
+        };
+        const padded = aa.alloc(u8, padded_len) catch {
+            if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+            return YamlError.OutOfMemory;
+        };
         if (src.len > 0) @memcpy(padded[0..src.len], src);
         @memset(padded[src.len..padded_len], 0);
 
@@ -236,20 +277,45 @@ pub const Document = struct {
         };
 
         const est_nodes = @max(@as(usize, 32), src.len / 10);
-        try parser.nodes.ensureTotalCapacity(aa, est_nodes);
-        try parser.maps.ensureTotalCapacity(aa, @max(@as(usize, 8), src.len / 64));
-        try parser.seqs.ensureTotalCapacity(aa, @max(@as(usize, 8), src.len / 64));
+        parser.nodes.ensureTotalCapacity(aa, est_nodes) catch {
+            if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+            return YamlError.OutOfMemory;
+        };
+        parser.maps.ensureTotalCapacity(aa, @max(@as(usize, 8), src.len / 64)) catch {
+            if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+            return YamlError.OutOfMemory;
+        };
+        parser.seqs.ensureTotalCapacity(aa, @max(@as(usize, 8), src.len / 64)) catch {
+            if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+            return YamlError.OutOfMemory;
+        };
 
         if (parse_all) {
-            try parser.parseStream();
+            parser.parseStream() catch |err| {
+                if (options.diagnostic) |d| {
+                    d.* = Diagnostic.fromErrorCode(errorToCode(err), input, bom_shift + parser.pos);
+                }
+                return err;
+            };
             // Guarantee `doc.root()` always has an in-bounds sentinel null node even
             // when an empty stream yields `roots.len == 0`.
             if (parser.nodes.items.len == 0) {
-                _ = try parser.addNode(Node.makeNull());
+                _ = parser.addNode(Node.makeNull()) catch {
+                    if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+                    return YamlError.OutOfMemory;
+                };
             }
         } else {
-            const root_nid = try parser.parseSingleDocument();
-            try parser.roots.append(aa, root_nid);
+            const root_nid = parser.parseSingleDocument() catch |err| {
+                if (options.diagnostic) |d| {
+                    d.* = Diagnostic.fromErrorCode(errorToCode(err), input, bom_shift + parser.pos);
+                }
+                return err;
+            };
+            parser.roots.append(aa, root_nid) catch {
+                if (options.diagnostic) |d| d.* = Diagnostic.fromErrorCode(.out_of_memory, null, 0);
+                return YamlError.OutOfMemory;
+            };
         }
 
         return .{
@@ -1939,8 +2005,8 @@ const Parser = struct {
                     while (end < self.len and !self.isWsOrBreakOrEnd(end) and !isFlowIndicator(p[end])) end += 1;
                     if (end == start) return YamlError.UnexpectedToken;
                     const name = self.backing[start..end];
-                    self.pos = end;
                     const target = self.anchors.get(name) orelse return YamlError.UnknownAlias;
+                    self.pos = end;
                     pending_node = try self.cloneNode(target, base_depth + @as(u32, @intCast(cur_depth)));
                     cur_props = .{};
                     continue :state_loop .attach_val;
@@ -2558,9 +2624,9 @@ const Parser = struct {
             while (end < self.len and !self.isWsOrBreakOrEnd(end) and !isFlowIndicator(p[end])) end += 1;
             if (end == start) return YamlError.UnexpectedToken;
             const name = self.backing[start..end];
+            const target = self.anchors.get(name) orelse return YamlError.UnknownAlias;
             self.pos = end;
             try self.consumeRestOfLine();
-            const target = self.anchors.get(name) orelse return YamlError.UnknownAlias;
             return self.cloneNode(target, depth);
         }
         if (c == '"') {

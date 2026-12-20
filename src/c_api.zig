@@ -14,6 +14,36 @@ pub const ZYamlStr = extern struct {
     len: usize,
 };
 
+pub const ZYamlErrorInfo = extern struct {
+    code: u32,
+    name: [*:0]const u8,
+    message: [*:0]const u8,
+    offset: usize,
+    line: u32,
+    column: u32,
+};
+
+const LastErrorState = struct {
+    diag: zyaml.Diagnostic = .{},
+    msg_buf: [256]u8 = @splat(0),
+
+    fn clear(self: *LastErrorState) void {
+        self.diag = .{};
+        self.msg_buf[0] = 0;
+    }
+
+    fn set(self: *LastErrorState, diag: zyaml.Diagnostic) void {
+        self.diag = diag;
+        _ = diag.formatMessage(&self.msg_buf);
+    }
+
+    fn setCode(self: *LastErrorState, code: zyaml.ErrorCode) void {
+        self.set(.{ .code = code });
+    }
+};
+
+threadlocal var last_err: LastErrorState = .{};
+
 const empty_str: ZYamlStr = .{ .ptr = "", .len = 0 };
 const null_str: ZYamlStr = .{ .ptr = null, .len = 0 };
 
@@ -41,10 +71,45 @@ pub export fn zyaml_version() callconv(.c) [*:0]const u8 {
     return zyaml.version;
 }
 
+pub export fn zyaml_last_error_code() callconv(.c) u32 {
+    return @backingInt(last_err.diag.code);
+}
+
+pub export fn zyaml_error_name(code: u32) callconv(.c) [*:0]const u8 {
+    return zyaml.diagnostic.errorNameFromCode(code).ptr;
+}
+
+pub export fn zyaml_last_error_message() callconv(.c) [*:0]const u8 {
+    return @ptrCast(&last_err.msg_buf[0]);
+}
+
+pub export fn zyaml_last_error_info(out: ?*ZYamlErrorInfo) callconv(.c) bool {
+    const dst = out orelse return false;
+    const d = last_err.diag;
+    dst.* = .{
+        .code = @backingInt(d.code),
+        .name = d.code.name().ptr,
+        .message = @ptrCast(&last_err.msg_buf[0]),
+        .offset = d.offset,
+        .line = d.line,
+        .column = d.column,
+    };
+    return d.code != .ok;
+}
+
 pub export fn zyaml_validate(input: ?[*]const u8, input_len: usize) callconv(.c) bool {
-    if (input == null and input_len > 0) return false;
+    last_err.clear();
+    if (input == null and input_len > 0) {
+        last_err.setCode(.invalid_argument);
+        return false;
+    }
     const slice: []const u8 = if (input) |p| p[0..input_len] else "";
-    zyaml.validate(alloc, slice) catch return false;
+    var diag: zyaml.Diagnostic = .{};
+    zyaml.validateWithOptions(alloc, slice, .{ .diagnostic = &diag }) catch |err| {
+        if (diag.code == .ok) diag = .{ .code = zyaml.errorToCode(err) };
+        last_err.set(diag);
+        return false;
+    };
     return true;
 }
 
@@ -55,18 +120,29 @@ fn parseInternal(
     max_alias_expansions: u32,
     parse_all: bool,
 ) ?*Document {
-    if (input == null and input_len > 0) return null;
+    last_err.clear();
+    if (input == null and input_len > 0) {
+        last_err.setCode(.invalid_argument);
+        return null;
+    }
     const slice: []const u8 = if (input) |p| p[0..input_len] else "";
+    var diag: zyaml.Diagnostic = .{};
     const opts: zyaml.ParseOptions = .{
         .max_depth = if (max_depth == 0) zyaml.DEFAULT_MAX_DEPTH else max_depth,
         .max_alias_expansions = if (max_alias_expansions == 0) zyaml.DEFAULT_MAX_ALIAS_EXPANSIONS else max_alias_expansions,
+        .diagnostic = &diag,
     };
-    const doc_ptr = alloc.create(Document) catch return null;
+    const doc_ptr = alloc.create(Document) catch {
+        last_err.setCode(.out_of_memory);
+        return null;
+    };
     doc_ptr.* = (if (parse_all)
         Document.parseAllWithOptions(alloc, slice, opts)
     else
-        Document.parseWithOptions(alloc, slice, opts)) catch {
+        Document.parseWithOptions(alloc, slice, opts)) catch |err| {
         alloc.destroy(doc_ptr);
+        if (diag.code == .ok) diag = .{ .code = zyaml.errorToCode(err) };
+        last_err.set(diag);
         return null;
     };
     return doc_ptr;
@@ -105,8 +181,15 @@ pub export fn zyaml_free(doc: ?*Document) callconv(.c) void {
 }
 
 pub export fn zyaml_stringify(doc: ?*const Document) callconv(.c) ZYamlStr {
-    const d = doc orelse return null_str;
-    const s = d.stringify(alloc) catch return null_str;
+    last_err.clear();
+    const d = doc orelse {
+        last_err.setCode(.invalid_argument);
+        return null_str;
+    };
+    const s = d.stringify(alloc) catch |err| {
+        last_err.setCode(zyaml.errorToCode(err));
+        return null_str;
+    };
     return if (s.len == 0) empty_str else .{ .ptr = s.ptr, .len = s.len };
 }
 

@@ -376,3 +376,57 @@ test "SIMD scalar quoting preserves numeric strings, booleans, indicators, and c
         try testing.expectEqualStrings(s, doc.root().asString().?);
     }
 }
+
+test "structured Diagnostic reports code, line, column, offset, and BOM shift" {
+    const alloc = testing.allocator;
+
+    // 1) TabIndentation at line 2, col 1
+    var d1: zyaml.Diagnostic = .{};
+    try testing.expectError(
+        zyaml.YamlError.TabIndentation,
+        zyaml.Document.parseWithOptions(alloc, "a:\n\tb: 1\n", .{ .diagnostic = &d1 }),
+    );
+    try testing.expectEqual(zyaml.ErrorCode.tab_indentation, d1.code);
+    try testing.expectEqualStrings("TAB_INDENTATION", d1.code.name());
+    try testing.expectEqual(@as(u32, 2), d1.line);
+    try testing.expectEqual(@as(u32, 1), d1.column);
+    try testing.expectEqual(@as(usize, 3), d1.offset);
+    var msg_buf: [256]u8 = undefined;
+    const msg = d1.formatMessage(&msg_buf);
+    try testing.expect(std.mem.indexOf(u8, msg, "TAB_INDENTATION") != null);
+    try testing.expect(std.mem.indexOf(u8, msg, "2:1") != null);
+
+    // 2) UnknownAlias
+    var d2: zyaml.Diagnostic = .{};
+    try testing.expectError(
+        zyaml.YamlError.UnknownAlias,
+        zyaml.Document.parseWithOptions(alloc, "a: 1\nb: *missing\n", .{ .diagnostic = &d2 }),
+    );
+    try testing.expectEqual(zyaml.ErrorCode.unknown_alias, d2.code);
+    try testing.expectEqual(@as(u32, 2), d2.line);
+
+    // 3) InvalidUtf8 after UTF-8 BOM (bom_shift = 3)
+    var d3: zyaml.Diagnostic = .{};
+    const bad_utf8 = "\xEF\xBB\xBFa: \xFF\n";
+    try testing.expectError(
+        zyaml.YamlError.InvalidUtf8,
+        zyaml.validateWithOptions(alloc, bad_utf8, .{ .diagnostic = &d3 }),
+    );
+    try testing.expectEqual(zyaml.ErrorCode.invalid_utf8, d3.code);
+    try testing.expectEqual(@as(u32, 1), d3.line);
+    try testing.expectEqual(@as(usize, 6), d3.offset);
+
+    // 4) DepthExceeded
+    var d4: zyaml.Diagnostic = .{};
+    try testing.expectError(
+        zyaml.YamlError.DepthExceeded,
+        zyaml.Document.parseWithOptions(alloc, "[[[1]]]", .{ .max_depth = 2, .diagnostic = &d4 }),
+    );
+    try testing.expectEqual(zyaml.ErrorCode.depth_exceeded, d4.code);
+
+    // 5) Successful parse clears previous diagnostic
+    var doc = try zyaml.Document.parseWithOptions(alloc, "ok: true\n", .{ .diagnostic = &d4 });
+    defer doc.deinit();
+    try testing.expectEqual(zyaml.ErrorCode.ok, d4.code);
+    try testing.expectEqual(@as(u32, 0), d4.line);
+}

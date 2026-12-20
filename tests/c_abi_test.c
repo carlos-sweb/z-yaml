@@ -132,10 +132,36 @@ int main(void) {
     CHECK(zyaml_doc_root(edoc) == ZYAML_INVALID_INDEX);
     zyaml_free(edoc);
 
-    /* Depth option enforcement */
+    /* Depth option enforcement + thread-local error diagnostics */
     CHECK(zyaml_parse_opts("[[[1]]]", 7, 2, 0) == NULL);
+    CHECK(zyaml_last_error_code() == ZYAML_ERR_DEPTH_EXCEEDED);
+    CHECK(strcmp(zyaml_error_name(ZYAML_ERR_DEPTH_EXCEEDED), "DEPTH_EXCEEDED") == 0);
+    CHECK(strstr(zyaml_last_error_message(), "DEPTH_EXCEEDED") != NULL);
+    zyaml_error_info_t einfo;
+    CHECK(zyaml_last_error_info(&einfo));
+    CHECK(einfo.code == ZYAML_ERR_DEPTH_EXCEEDED);
+    CHECK(strcmp(einfo.name, "DEPTH_EXCEEDED") == 0);
+    CHECK(einfo.line == 1 && einfo.column >= 1);
+    CHECK(!zyaml_last_error_info(NULL));
+
+    /* Validate populates last error on failure and clears on success */
+    CHECK(!zyaml_validate("a:\n\tb: 1\n", 9));
+    CHECK(zyaml_last_error_info(&einfo));
+    CHECK(einfo.code == ZYAML_ERR_TAB_INDENTATION);
+    CHECK(strcmp(einfo.name, "TAB_INDENTATION") == 0);
+    CHECK(einfo.line == 2 && einfo.column == 1 && einfo.offset == 3);
+
+    CHECK(!zyaml_validate(NULL, 5));
+    CHECK(zyaml_last_error_code() == ZYAML_ERR_INVALID_ARGUMENT);
+
+    CHECK(zyaml_stringify(NULL).ptr == NULL);
+    CHECK(zyaml_last_error_code() == ZYAML_ERR_INVALID_ARGUMENT);
+
     ZYamlDocument *d_ok = zyaml_parse_opts("[[[1]]]", 7, 8, 0);
     CHECK(d_ok != NULL);
+    CHECK(zyaml_last_error_code() == ZYAML_ERR_OK);
+    CHECK(!zyaml_last_error_info(&einfo));
+    CHECK(einfo.code == ZYAML_ERR_OK && strcmp(einfo.name, "OK") == 0);
     zyaml_free(d_ok);
 
     printf("z-yaml C-ABI assertions OK!\n");
