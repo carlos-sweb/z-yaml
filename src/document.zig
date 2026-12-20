@@ -210,10 +210,12 @@ pub const Document = struct {
         if (src.len >= 3 and src[0] == 0xEF and src[1] == 0xBB and src[2] == 0xBF) {
             src = src[3..];
         }
+        if (!simd.isValidUtf8(src)) return YamlError.InvalidUtf8;
 
-        const padded = try aa.alloc(u8, src.len + simd.PAD_BYTES);
+        const padded_len = std.math.add(usize, src.len, simd.PAD_BYTES) catch return YamlError.OutOfMemory;
+        const padded = try aa.alloc(u8, padded_len);
         if (src.len > 0) @memcpy(padded[0..src.len], src);
-        @memset(padded[src.len .. src.len + simd.PAD_BYTES], 0);
+        @memset(padded[src.len..padded_len], 0);
 
         var parser = Parser{
             .aa = aa,
@@ -240,6 +242,11 @@ pub const Document = struct {
 
         if (parse_all) {
             try parser.parseStream();
+            // Guarantee `doc.root()` always has an in-bounds sentinel null node even
+            // when an empty stream yields `roots.len == 0`.
+            if (parser.nodes.items.len == 0) {
+                _ = try parser.addNode(Node.makeNull());
+            }
         } else {
             const root_nid = try parser.parseSingleDocument();
             try parser.roots.append(aa, root_nid);
@@ -291,6 +298,7 @@ pub const Document = struct {
     }
 
     pub fn countNodes(self: *const Document) usize {
+        if (self.roots.len == 0) return 0;
         return self.root().countNodes();
     }
 
@@ -558,8 +566,7 @@ const Parser = struct {
     anchors: std.StringHashMapUnmanaged(u32),
     flow_seq_scratch: std.ArrayList(u32),
     custom_secondary_tag: bool = false,
-    tag_handles: [8][]const u8 = undefined,
-    tag_handle_count: usize = 0,
+    tag_handles: std.ArrayList([]const u8) = .empty,
 
     inline fn resolveKey(self: *const Parser, ref: KeyRef) []const u8 {
         const base = if (ref.in_str_buf) self.str_buf.items else self.backing;
@@ -1421,7 +1428,7 @@ const Parser = struct {
             if (std.mem.indexOfScalarPos(u8, raw, 1, '!')) |second_bang| {
                 const handle = raw[0 .. second_bang + 1];
                 var found = false;
-                for (self.tag_handles[0..self.tag_handle_count]) |h| {
+                for (self.tag_handles.items) |h| {
                     if (std.mem.eql(u8, h, handle)) {
                         found = true;
                         break;
@@ -2940,10 +2947,7 @@ const Parser = struct {
             if (std.mem.eql(u8, handle, "!!")) {
                 self.custom_secondary_tag = !std.mem.eql(u8, prefix, "tag:yaml.org,2002:");
             } else if (handle.len >= 2 and handle[0] == '!' and handle[handle.len - 1] == '!') {
-                if (self.tag_handle_count < self.tag_handles.len) {
-                    self.tag_handles[self.tag_handle_count] = handle;
-                    self.tag_handle_count += 1;
-                }
+                try self.tag_handles.append(self.aa, handle);
             }
             self.pos = self.skipNewlineAt(eol);
             return;
@@ -2958,7 +2962,7 @@ const Parser = struct {
         var saw_directive = false;
         var saw_yaml_dir = false;
         self.custom_secondary_tag = false;
-        self.tag_handle_count = 0;
+        self.tag_handles.clearRetainingCapacity();
 
         while (true) {
             try self.skipBlankAndCommentLines();
@@ -3132,8 +3136,13 @@ const Writer = struct {
         self.dst += s.len;
     }
 
+    inline fn checkedNeed(len: usize, mult: usize, add: usize) YamlError!usize {
+        const scaled = std.math.mul(usize, len, mult) catch return YamlError.OutOfMemory;
+        return std.math.add(usize, scaled, add) catch return YamlError.OutOfMemory;
+    }
+
     inline fn writeIndent(self: *Writer, depth: usize) YamlError!void {
-        const spaces = depth * 2;
+        const spaces = std.math.mul(usize, depth, 2) catch return YamlError.OutOfMemory;
         if (spaces == 0) return;
         try self.ensure(spaces);
         @memset(self.dst[0..spaces], ' ');
@@ -3167,7 +3176,7 @@ const Writer = struct {
             },
             .string => {
                 const s = self.doc.resolveString(n);
-                try self.ensure(s.len * 4 + 2);
+                try self.ensure(try checkedNeed(s.len, 4, 2));
                 self.dst = simd.writeYamlScalarRaw(self.dst, s);
             },
             else => unreachable,
@@ -3279,7 +3288,7 @@ const Writer = struct {
                     try self.writeIndent(d);
                 }
                 const k = self.doc.resolveKey(e.key);
-                try self.ensure(k.len * 4 + 4);
+                try self.ensure(try checkedNeed(k.len, 4, 4));
                 self.dst = simd.writeYamlScalarRaw(self.dst, k);
                 self.dst[0] = ':';
                 self.dst += 1;

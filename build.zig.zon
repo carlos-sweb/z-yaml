@@ -1,6 +1,6 @@
 .{
     .name = .zyaml,
-    .version = "0.3.4",
+    .version = "0.3.5",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0xbe3579ebe23ce35c,
     .description = "Pure-Zig, SIMD-accelerated YAML 1.2 Core Schema parser, validator, and serializer with Document DOM and JSValue bridge",

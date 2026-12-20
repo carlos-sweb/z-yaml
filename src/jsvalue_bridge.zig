@@ -326,8 +326,13 @@ const JSWriter = struct {
         self.dst += s.len;
     }
 
+    inline fn checkedNeed(len: usize, mult: usize, add: usize) YamlError!usize {
+        const scaled = std.math.mul(usize, len, mult) catch return YamlError.OutOfMemory;
+        return std.math.add(usize, scaled, add) catch return YamlError.OutOfMemory;
+    }
+
     inline fn writeIndent(self: *JSWriter, depth: usize) YamlError!void {
-        const n = depth * 2;
+        const n = std.math.mul(usize, depth, 2) catch return YamlError.OutOfMemory;
         if (n == 0) return;
         try self.reserve(n);
         @memset(self.dst[0..n], ' ');
@@ -335,7 +340,7 @@ const JSWriter = struct {
     }
 
     inline fn writeStringScalar(self: *JSWriter, s: []const u8) YamlError!void {
-        try self.reserve(s.len * 6 + 2);
+        try self.reserve(try checkedNeed(s.len, 4, 2));
         self.dst = simd.writeYamlScalarRaw(self.dst, s);
     }
 

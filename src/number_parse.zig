@@ -275,7 +275,7 @@ fn eiselLemire(mantissa: u64, dec_exp: i32, negative: bool) ?f64 {
 
     const halfway_mask: u64 = (@as(u64, 1) << shift_amount) - 1;
     const halfway: u64 = @as(u64, 1) << (shift_amount - 1);
-    if ((upper & halfway_mask) == halfway and lower == 0) return null;
+    if ((upper & halfway_mask) == halfway and lower <= 1) return null;
 
     if ((upper & halfway_mask) >= halfway) {
         mant_bits += 1;

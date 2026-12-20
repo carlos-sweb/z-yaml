@@ -314,3 +314,80 @@ test "validate accepts valid YAML and rejects invalid YAML" {
     try testing.expectError(zyaml.YamlError.TabIndentation, zyaml.validate(testing.allocator, "a:\n\tb: 1"));
     try testing.expectError(zyaml.YamlError.UnexpectedEnd, zyaml.validate(testing.allocator, "[1, 2"));
 }
+
+test "UTF-8 validation rejects invalid byte sequences (with or without BOM)" {
+    const alloc = testing.allocator;
+    const bad1 = "key: \xFF\xFE\n";
+    const bad2 = "\xEF\xBB\xBFkey: \xC3\x28\n";
+    try testing.expectError(zyaml.YamlError.InvalidUtf8, zyaml.Document.parse(alloc, bad1));
+    try testing.expectError(zyaml.YamlError.InvalidUtf8, zyaml.Document.parseAll(alloc, bad2));
+    try testing.expectError(zyaml.YamlError.InvalidUtf8, zyaml.validate(alloc, bad1));
+}
+
+test "parseAll on empty or comment-only stream keeps root() and countNodes() safe" {
+    const alloc = testing.allocator;
+    for ([_][]const u8{ "", "   \n# comment only\n" }) |src| {
+        var doc = try zyaml.Document.parseAll(alloc, src);
+        defer doc.deinit();
+
+        try testing.expectEqual(@as(usize, 0), doc.documentCount());
+        try testing.expect(doc.documentAt(0) == null);
+        try testing.expectEqual(@as(usize, 0), doc.countNodes());
+        try testing.expectEqual(zyaml.ValueTag.null_val, doc.root().tag());
+        try testing.expect(doc.root().isNull());
+
+        const s = try doc.stringify(alloc);
+        defer alloc.free(s);
+        try testing.expectEqualStrings("null\n", s);
+    }
+}
+
+test "more than 8 %TAG directives are all tracked without silent truncation" {
+    const alloc = testing.allocator;
+    const src =
+        \\%TAG !t0! tag:example.com,2026:t0/
+        \\%TAG !t1! tag:example.com,2026:t1/
+        \\%TAG !t2! tag:example.com,2026:t2/
+        \\%TAG !t3! tag:example.com,2026:t3/
+        \\%TAG !t4! tag:example.com,2026:t4/
+        \\%TAG !t5! tag:example.com,2026:t5/
+        \\%TAG !t6! tag:example.com,2026:t6/
+        \\%TAG !t7! tag:example.com,2026:t7/
+        \\%TAG !t8! tag:example.com,2026:t8/
+        \\%TAG !t9! tag:example.com,2026:t9/
+        \\---
+        \\a: !t8!foo hello
+        \\b: !t9!bar world
+    ;
+    var doc = try zyaml.Document.parse(alloc, src);
+    defer doc.deinit();
+    try testing.expectEqualStrings("hello", doc.root().get("a").?.asString().?);
+    try testing.expectEqualStrings("world", doc.root().get("b").?.asString().?);
+}
+
+test "SIMD scalar quoting preserves numeric strings, booleans, indicators, and control bytes on roundtrip" {
+    const alloc = testing.allocator;
+    const cases = [_][]const u8{
+        "42",
+        "-1",
+        "3.14",
+        "0xFF",
+        ".inf",
+        "-.inf",
+        ".nan",
+        "TRUE",
+        "FALSE",
+        "-leading",
+        "?explicit",
+        "ctrl\x00\x01\x1B\x7Fend",
+    };
+    var buf: [256]u8 = undefined;
+    for (cases) |s| {
+        const end = zyaml.simd.writeYamlScalarRaw(&buf, s);
+        const emitted = buf[0 .. @intFromPtr(end) - @intFromPtr(&buf)];
+        var doc = try zyaml.Document.parse(alloc, emitted);
+        defer doc.deinit();
+        try testing.expectEqual(zyaml.ValueTag.string, doc.root().tag());
+        try testing.expectEqualStrings(s, doc.root().asString().?);
+    }
+}

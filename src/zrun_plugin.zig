@@ -10,9 +10,15 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const doc_mod = @import("document.zig");
+const simd = @import("simd.zig");
 const number_fmt = @import("number_fmt.zig");
 const Document = doc_mod.Document;
 const Node = doc_mod.Node;
+
+inline fn checkedNeed(len: usize, mult: usize, add: usize) error{OutOfMemory}!usize {
+    const scaled = std.math.mul(usize, len, mult) catch return error.OutOfMemory;
+    return std.math.add(usize, scaled, add) catch return error.OutOfMemory;
+}
 
 // ---------------------------------------------------------------------------
 // Minimal z-run Plugin C-ABI v1 extern declarations (matches include/zrun.h)
@@ -94,7 +100,7 @@ inline fn scalarToZRun(engine: *ZRunEngine, doc: *const Document, n: Node) ZRunV
     };
 }
 
-fn nodeToZRun(engine: *ZRunEngine, doc: *const Document, allocator: Allocator, root_nid: u32) !ZRunValue {
+fn nodeToZRun(engine: *ZRunEngine, doc: *const Document, allocator: Allocator, root_nid: u32) error{ OutOfMemory, HostError }!ZRunValue {
     const Frame = struct {
         is_map: bool,
         src_id: u32,
@@ -135,17 +141,17 @@ fn nodeToZRun(engine: *ZRunEngine, doc: *const Document, allocator: Allocator, r
             switch (cn.rawTag()) {
                 .map => {
                     const child = zrun_new_object(engine);
-                    _ = zrun_set_prop(engine, top.dst, key.ptr, key.len, child);
+                    if (zrun_set_prop(engine, top.dst, key.ptr, key.len, child) != 0) return error.HostError;
                     try stack.append(allocator, .{ .is_map = true, .src_id = @intCast(cn.payload.u), .cursor = 0, .dst = child });
                 },
                 .seq => {
                     const child = zrun_new_array(engine);
-                    _ = zrun_set_prop(engine, top.dst, key.ptr, key.len, child);
+                    if (zrun_set_prop(engine, top.dst, key.ptr, key.len, child) != 0) return error.HostError;
                     try stack.append(allocator, .{ .is_map = false, .src_id = @intCast(cn.payload.u), .cursor = 0, .dst = child });
                 },
                 else => {
                     const val = scalarToZRun(engine, doc, cn);
-                    _ = zrun_set_prop(engine, top.dst, key.ptr, key.len, val);
+                    if (zrun_set_prop(engine, top.dst, key.ptr, key.len, val) != 0) return error.HostError;
                 },
             }
         } else {
@@ -159,17 +165,17 @@ fn nodeToZRun(engine: *ZRunEngine, doc: *const Document, allocator: Allocator, r
             switch (cn.rawTag()) {
                 .map => {
                     const child = zrun_new_object(engine);
-                    _ = zrun_array_push(engine, top.dst, child);
+                    if (zrun_array_push(engine, top.dst, child) != 0) return error.HostError;
                     try stack.append(allocator, .{ .is_map = true, .src_id = @intCast(cn.payload.u), .cursor = 0, .dst = child });
                 },
                 .seq => {
                     const child = zrun_new_array(engine);
-                    _ = zrun_array_push(engine, top.dst, child);
+                    if (zrun_array_push(engine, top.dst, child) != 0) return error.HostError;
                     try stack.append(allocator, .{ .is_map = false, .src_id = @intCast(cn.payload.u), .cursor = 0, .dst = child });
                 },
                 else => {
                     const val = scalarToZRun(engine, doc, cn);
-                    _ = zrun_array_push(engine, top.dst, val);
+                    if (zrun_array_push(engine, top.dst, val) != 0) return error.HostError;
                 },
             }
         }
@@ -182,55 +188,36 @@ fn nodeToZRun(engine: *ZRunEngine, doc: *const Document, allocator: Allocator, r
 // ZRunValue -> YAML block string serializer
 // ---------------------------------------------------------------------------
 
-fn needsYamlQuotes(s: []const u8) bool {
-    if (s.len == 0) return true;
-    if (s[0] == ' ' or s[0] == '\t' or s[s.len - 1] == ' ' or s[s.len - 1] == '\t') return true;
-    if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "false") or
-        std.mem.eql(u8, s, "null") or std.mem.eql(u8, s, "~") or
-        std.mem.eql(u8, s, "True") or std.mem.eql(u8, s, "False") or
-        std.mem.eql(u8, s, "Null") or std.mem.eql(u8, s, "NULL")) return true;
-    for (s) |c| {
-        if (c < 0x20 or c == ':' or c == '#' or c == '\n' or c == '\r' or
-            c == '"' or c == '\'' or c == '[' or c == ']' or c == '{' or c == '}' or
-            c == ',' or c == '&' or c == '*' or c == '!' or c == '|' or c == '>' or
-            c == '%' or c == '@' or c == '`') return true;
-    }
-    return false;
-}
-
-fn appendYamlString(allocator: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    if (!needsYamlQuotes(s)) {
-        try out.appendSlice(allocator, s);
-        return;
-    }
-    try out.append(allocator, '"');
-    for (s) |c| {
-        switch (c) {
-            '\\' => try out.appendSlice(allocator, "\\\\"),
-            '"' => try out.appendSlice(allocator, "\\\""),
-            '\n' => try out.appendSlice(allocator, "\\n"),
-            '\r' => try out.appendSlice(allocator, "\\r"),
-            '\t' => try out.appendSlice(allocator, "\\t"),
-            else => try out.append(allocator, c),
-        }
-    }
-    try out.append(allocator, '"');
+fn appendYamlScalar(allocator: Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    const need = try checkedNeed(s.len, 4, 2);
+    try out.ensureUnusedCapacity(allocator, need);
+    const start = out.items.ptr + out.items.len;
+    const end = simd.writeYamlScalarRaw(start, s);
+    out.items.len += @intFromPtr(end) - @intFromPtr(start);
 }
 
 fn appendIndent(allocator: Allocator, out: *std.ArrayList(u8), indent: usize) !void {
-    var i: usize = 0;
-    while (i < indent) : (i += 1) try out.append(allocator, ' ');
+    if (indent == 0) return;
+    try out.appendNTimes(allocator, ' ', indent);
+}
+
+inline fn seenContains(seen: *const std.ArrayList(ZRunValue), val: ZRunValue) bool {
+    for (seen.items) |v| {
+        if (v == val) return true;
+    }
+    return false;
 }
 
 fn stringifyZRun(
     engine: *ZRunEngine,
     allocator: Allocator,
     out: *std.ArrayList(u8),
+    seen: *std.ArrayList(ZRunValue),
     val: ZRunValue,
     indent: usize,
     depth: usize,
-) !void {
-    if (depth > 64) return error.DepthExceeded;
+) doc_mod.YamlError!void {
+    if (depth > doc_mod.DEFAULT_MAX_DEPTH) return error.DepthExceeded;
 
     if (zrun_val_is_null(val) or zrun_val_is_undefined(val)) {
         try out.appendSlice(allocator, "null");
@@ -257,15 +244,18 @@ fn stringifyZRun(
         return;
     }
     if (asString(val)) |s| {
-        try appendYamlString(allocator, out, s);
+        try appendYamlScalar(allocator, out, s);
         return;
     }
     if (zrun_val_is_array(val)) {
+        if (seenContains(seen, val)) return error.CircularStructure;
         const len = zrun_array_len(val);
         if (len == 0) {
             try out.appendSlice(allocator, "[]");
             return;
         }
+        try seen.append(allocator, val);
+        defer _ = seen.pop();
         for (0..len) |i| {
             if (i > 0) {
                 try out.append(allocator, '\n');
@@ -277,21 +267,24 @@ fn stringifyZRun(
             {
                 try out.appendSlice(allocator, "-\n");
                 try appendIndent(allocator, out, indent + 2);
-                try stringifyZRun(engine, allocator, out, elem, indent + 2, depth + 1);
+                try stringifyZRun(engine, allocator, out, seen, elem, indent + 2, depth + 1);
             } else {
                 try out.appendSlice(allocator, "- ");
-                try stringifyZRun(engine, allocator, out, elem, indent + 2, depth + 1);
+                try stringifyZRun(engine, allocator, out, seen, elem, indent + 2, depth + 1);
             }
         }
         return;
     }
     if (zrun_val_is_object(val)) {
+        if (seenContains(seen, val)) return error.CircularStructure;
         const keys = zrun_object_keys(engine, val);
         const klen = zrun_array_len(keys);
         if (klen == 0) {
             try out.appendSlice(allocator, "{}");
             return;
         }
+        try seen.append(allocator, val);
+        defer _ = seen.pop();
         var written: usize = 0;
         for (0..klen) |i| {
             const k_val = zrun_array_get(keys, i);
@@ -303,21 +296,21 @@ fn stringifyZRun(
                 try appendIndent(allocator, out, indent);
             }
             written += 1;
-            try appendYamlString(allocator, out, k_str);
+            try appendYamlScalar(allocator, out, k_str);
             if (zrun_val_is_object(prop) or zrun_val_is_array(prop)) {
                 const is_empty_arr = zrun_val_is_array(prop) and zrun_array_len(prop) == 0;
                 const is_empty_obj = zrun_val_is_object(prop) and zrun_array_len(zrun_object_keys(engine, prop)) == 0;
                 if (is_empty_arr or is_empty_obj) {
                     try out.appendSlice(allocator, ": ");
-                    try stringifyZRun(engine, allocator, out, prop, indent + 2, depth + 1);
+                    try stringifyZRun(engine, allocator, out, seen, prop, indent + 2, depth + 1);
                 } else {
                     try out.appendSlice(allocator, ":\n");
                     try appendIndent(allocator, out, indent + 2);
-                    try stringifyZRun(engine, allocator, out, prop, indent + 2, depth + 1);
+                    try stringifyZRun(engine, allocator, out, seen, prop, indent + 2, depth + 1);
                 }
             } else {
                 try out.appendSlice(allocator, ": ");
-                try stringifyZRun(engine, allocator, out, prop, indent + 2, depth + 1);
+                try stringifyZRun(engine, allocator, out, seen, prop, indent + 2, depth + 1);
             }
         }
         if (written == 0) try out.appendSlice(allocator, "{}");
@@ -341,7 +334,7 @@ fn yamlParseFn(engine: *ZRunEngine, _: ?*anyopaque, _: ZRunValue, args: [*]const
     };
     defer doc.deinit();
     if (doc.roots.len == 0) return zrun_val_null();
-    return nodeToZRun(engine, &doc, gpa, doc.roots[0]) catch return throwErr(engine, "YAML.parse: out of memory");
+    return nodeToZRun(engine, &doc, gpa, doc.roots[0]) catch return throwErr(engine, "YAML.parse: host allocation error");
 }
 
 fn yamlParseAllFn(engine: *ZRunEngine, _: ?*anyopaque, _: ZRunValue, args: [*]const ZRunValue, argc: usize) callconv(.c) ZRunValue {
@@ -356,8 +349,8 @@ fn yamlParseAllFn(engine: *ZRunEngine, _: ?*anyopaque, _: ZRunValue, args: [*]co
     defer doc.deinit();
     const arr = zrun_new_array(engine);
     for (doc.roots) |root_nid| {
-        const val = nodeToZRun(engine, &doc, gpa, root_nid) catch return throwErr(engine, "YAML.parseAll: out of memory");
-        _ = zrun_array_push(engine, arr, val);
+        const val = nodeToZRun(engine, &doc, gpa, root_nid) catch return throwErr(engine, "YAML.parseAll: host allocation error");
+        if (zrun_array_push(engine, arr, val) != 0) return throwErr(engine, "YAML.parseAll: host array push failed");
     }
     return arr;
 }
@@ -367,7 +360,9 @@ fn yamlStringifyFn(engine: *ZRunEngine, _: ?*anyopaque, _: ZRunValue, args: [*]c
     const gpa = std.heap.smp_allocator;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    stringifyZRun(engine, gpa, &out, val, 0, 0) catch |err| {
+    var seen: std.ArrayList(ZRunValue) = .empty;
+    defer seen.deinit(gpa);
+    stringifyZRun(engine, gpa, &out, &seen, val, 0, 0) catch |err| {
         var msg_buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "YAML.stringify: {t}", .{err}) catch "YAML.stringify: error";
         return throwErr(engine, msg);
