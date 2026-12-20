@@ -1,11 +1,9 @@
-//! Hardening, YAML 1.2 feature, OOM, depth-limit, anti-Billion-Laughs, and
-//! Document <-> JSValue equivalence tests for `z-yaml`.
+//! Hardening, YAML 1.2 feature, OOM, depth-limit, and anti-Billion-Laughs
+//! tests for `z-yaml`.
 
 const std = @import("std");
 const testing = std.testing;
 const zyaml = @import("zyaml");
-const zvalue = @import("zvalue");
-const JSValue = zvalue.JSValue;
 
 test "block scalars: literal | with clip, strip -, keep +, and explicit indent" {
     const allocator = testing.allocator;
@@ -189,11 +187,12 @@ test "multi-document stream via parseAll" {
     try testing.expectEqualStrings("b", doc.documentAt(1).?.at(1).?.asString().?);
     try testing.expectEqualStrings("hello", doc.documentAt(2).?.asString().?);
 
-    var js_all = try zyaml.parseAll(allocator, input);
-    defer js_all.deinit();
-    try testing.expect(js_all.isArray());
-    try testing.expectEqual(@as(usize, 3), js_all.asArray().value.length());
-    try testing.expectEqual(@as(f64, 1), js_all.asArray().value.get(0).asObject().value.get("doc").?.asNumber());
+    var stream = try zyaml.parseAll(allocator, input);
+    defer stream.deinit();
+    try testing.expectEqual(@as(usize, 3), stream.documentCount());
+    try testing.expectEqual(@as(i64, 1), stream.documentAt(0).?.get("doc").?.asInt().?);
+    try testing.expectEqualStrings("b", stream.documentAt(1).?.at(1).?.asString().?);
+    try testing.expectEqualStrings("hello", stream.documentAt(2).?.asString().?);
 }
 
 test "multi-line flow collections and trailing commas" {
@@ -264,21 +263,7 @@ test "depth limit: deep block nesting returns DepthExceeded" {
     try testing.expectError(zyaml.YamlError.DepthExceeded, zyaml.Document.parse(allocator, buf.items));
 }
 
-test "circular JSValue returns CircularStructure without hanging or leaking" {
-    const allocator = testing.allocator;
-    var obj = try JSValue.newObject(allocator);
-    try obj.asObject().value.set("self", obj);
-    defer {
-        // Break cycle and free the removed key copy so allocator leak check passes.
-        if (obj.asObject().value.properties.fetchSwapRemove("self")) |kv| {
-            allocator.free(kv.key);
-        }
-        obj.deinit();
-    }
-    try testing.expectError(zyaml.YamlError.CircularStructure, zyaml.stringify(allocator, obj));
-}
-
-fn exerciseDocumentAndBridge(allocator: std.mem.Allocator) !void {
+fn exerciseDocumentParseAndStringify(allocator: std.mem.Allocator) !void {
     const sample =
         \\meta: &m
         \\  name: service
@@ -296,17 +281,17 @@ fn exerciseDocumentAndBridge(allocator: std.mem.Allocator) !void {
     const s1 = try doc.stringify(allocator);
     defer allocator.free(s1);
 
-    var jsv = try doc.toJSValue(allocator);
-    defer jsv.deinit();
+    var doc2 = try zyaml.Document.parse(allocator, s1);
+    defer doc2.deinit();
 
-    const s2 = try zyaml.stringify(allocator, jsv);
+    const s2 = try doc2.stringify(allocator);
     defer allocator.free(s2);
 
     try testing.expectEqualStrings(s1, s2);
 }
 
-test "OOM injection: Document.parse, Document.stringify, toJSValue, and JSValue stringify" {
-    try testing.checkAllAllocationFailures(testing.allocator, exerciseDocumentAndBridge, .{});
+test "OOM injection: Document.parse and Document.stringify" {
+    try testing.checkAllAllocationFailures(testing.allocator, exerciseDocumentParseAndStringify, .{});
 }
 
 test "validate accepts valid YAML and rejects invalid YAML" {

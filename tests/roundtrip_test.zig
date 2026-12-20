@@ -1,55 +1,43 @@
-//! stringify(parse(x)) reproduces the same tree, for a representative mix
-//! of shapes -- the practical guarantee this subset makes (formatting and
-//! comments are NOT preserved, only the data).
+//! doc.stringify() -> parse() reproduces the exact same DOM tree for a
+//! representative mix of shapes.
 const std = @import("std");
 const testing = std.testing;
 const zyaml = @import("zyaml");
-const zvalue = @import("zvalue");
-const JSValue = zvalue.JSValue;
 
-fn expectRoundtrip(allocator: std.mem.Allocator, src: []const u8) !void {
-    var v1 = try zyaml.parse(allocator, src);
-    defer v1.deinit();
-    const dumped = try zyaml.stringify(allocator, v1);
-    defer allocator.free(dumped);
-    var v2 = try zyaml.parse(allocator, dumped);
-    defer v2.deinit();
-
-    // The comparison scaffold (a std.json.Value mirror of each JSValue tree,
-    // just to diff them structurally) is arena-scoped: it isn't the code
-    // under test, so a deep recursive deinit for it would be pure noise.
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const j1 = try std.json.Stringify.valueAlloc(arena, try toJsonValue(arena, v1), .{});
-    const j2 = try std.json.Stringify.valueAlloc(arena, try toJsonValue(arena, v2), .{});
-    try testing.expectEqualStrings(j1, j2);
+fn expectValuesEqual(a: zyaml.Value, b: zyaml.Value) !void {
+    try testing.expectEqual(a.tag(), b.tag());
+    switch (a.tag()) {
+        .null_val => {},
+        .bool => try testing.expectEqual(a.asBool().?, b.asBool().?),
+        .int => try testing.expectEqual(a.asInt().?, b.asInt().?),
+        .float => try testing.expectEqual(a.asFloat().?, b.asFloat().?),
+        .string => try testing.expectEqualStrings(a.asString().?, b.asString().?),
+        .seq => {
+            try testing.expectEqual(a.len(), b.len());
+            for (0..a.len()) |i| {
+                try expectValuesEqual(a.at(i).?, b.at(i).?);
+            }
+        },
+        .map => {
+            try testing.expectEqual(a.len(), b.len());
+            var it = a.mapIterator();
+            while (it.next()) |e| {
+                const bv = b.get(e.key) orelse return error.MissingKey;
+                try expectValuesEqual(e.value, bv);
+            }
+        },
+    }
 }
 
-/// Minimal JSValue -> std.json.Value bridge, just for comparing two trees
-/// structurally in these tests (this repo doesn't otherwise depend on
-/// std.json; z-json is the real JSON<->JSValue bridge).
-fn toJsonValue(allocator: std.mem.Allocator, v: JSValue) !std.json.Value {
-    return switch (v.unpack()) {
-        .null => .null,
-        .boolean => |b| .{ .bool = b },
-        .number => |n| .{ .float = n },
-        .string => |box| .{ .string = box.value.data },
-        .array => |box| blk: {
-            var arr: std.json.Array = .init(allocator);
-            for (box.value.toSlice()) |item| try arr.append(try toJsonValue(allocator, item));
-            break :blk .{ .array = arr };
-        },
-        .object => |box| blk: {
-            var obj: std.json.ObjectMap = .empty;
-            const keys = try box.value.keys(allocator);
-            defer allocator.free(keys);
-            for (keys) |k| try obj.put(allocator, k, try toJsonValue(allocator, box.value.get(k).?));
-            break :blk .{ .object = obj };
-        },
-        else => .null,
-    };
+fn expectRoundtrip(allocator: std.mem.Allocator, src: []const u8) !void {
+    var d1 = try zyaml.parse(allocator, src);
+    defer d1.deinit();
+    const dumped = try d1.stringify(allocator);
+    defer allocator.free(dumped);
+    var d2 = try zyaml.parse(allocator, dumped);
+    defer d2.deinit();
+
+    try expectValuesEqual(d1.root(), d2.root());
 }
 
 test "roundtrip: flat mapping" {

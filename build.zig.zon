@@ -1,20 +1,17 @@
 .{
     .name = .zyaml,
-    .version = "0.3.5",
+    .version = "1.0.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0xbe3579ebe23ce35c,
-    .description = "Pure-Zig, SIMD-accelerated YAML 1.2 Core Schema parser, validator, and serializer with Document DOM and JSValue bridge",
+    .description = "Zero-dependency, pure-Zig, SIMD-accelerated YAML 1.2 Core Schema parser, validator, serializer, and C-ABI v1 library",
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "include/",
         "src/",
         "tests/",
+        "LICENSE",
         "README.md",
     },
-    .dependencies = .{
-        .zvalue = .{
-            .url = "https://github.com/carlos-sweb/z-value/archive/refs/tags/v0.1.16.tar.gz",
-            .hash = "zvalue-0.1.0-DI9AtXHMAQDJim72dFVJfYr4S9ZLV53DzU-7JE2RXFJo",
-        },
-    },
+    .dependencies = .{},
 }

@@ -323,11 +323,6 @@ pub const Document = struct {
         }
         w.flush();
     }
-
-    /// Convert the primary document into an owned `zvalue.JSValue` tree.
-    pub fn toJSValue(self: *const Document, allocator: Allocator) YamlError!@import("zvalue").JSValue {
-        return @import("jsvalue_bridge.zig").documentToJSValue(self, allocator);
-    }
 };
 
 /// Lightweight handle to a value inside a `Document`.

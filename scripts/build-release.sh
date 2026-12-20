@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-compiles libzyaml (9 static + 5 dynamic targets, ReleaseFast) and packs
-# ALL targets into ONE unified archive: dist/v<VERSION>/libzyaml-v<VERSION>.tar.gz
+# Cross-compiles libzyaml (9 static zero-libc + 5 dynamic targets, ReleaseFast)
+# and packs header + ALL targets into ONE unified archive:
+#   dist/v<VERSION>/libzyaml-v<VERSION>.tar.gz
 
 VERSION="$(grep '\.version' build.zig.zon | sed -E 's/.*"([^"]+)".*/\1/')"
 TAG="v${VERSION}"
@@ -32,9 +33,10 @@ WINDOWS_TARGETS=(
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 STAGE="${DIST_DIR}/stage"
-mkdir -p "${STAGE}/lib"
+mkdir -p "${STAGE}/include" "${STAGE}/lib"
+cp include/zyaml.h "${STAGE}/include/"
 
-echo "=== Building libzyaml ${TAG} (9 static + 3 Linux dynamic .so, ReleaseFast) ==="
+echo "=== Building libzyaml ${TAG} (9 static zero-libc + 5 dynamic targets, ReleaseFast) ==="
 
 for target in "${STATIC_TARGETS[@]}"; do
   echo "--> [${target}] Building libzyaml.a..."
@@ -64,10 +66,19 @@ for target in "${WINDOWS_TARGETS[@]}"; do
   mkdir -p "${STAGE}/lib/${target}"
   cp -a "${PREFIX}/lib"/*zyaml* "${STAGE}/lib/${target}/"
   rm -rf "${PREFIX}"
+
+  echo "--> [${target}] Building dynamic zyaml.dll..."
+  PREFIX="${DIST_DIR}/p-${target}-shared"
+  rm -rf "${PREFIX}"
+  zig build lib -Dlinkage=dynamic -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
+  mkdir -p "${STAGE}/lib/${target}-shared"
+  cp -a "${PREFIX}/bin"/*zyaml* "${STAGE}/lib/${target}-shared/" 2>/dev/null || true
+  cp -a "${PREFIX}/lib"/*zyaml* "${STAGE}/lib/${target}-shared/" 2>/dev/null || true
+  rm -rf "${PREFIX}"
 done
 
 ARCHIVE="libzyaml-${TAG}.tar.gz"
-tar -czf "${DIST_DIR}/${ARCHIVE}" -C "${STAGE}" lib
+tar -czf "${DIST_DIR}/${ARCHIVE}" -C "${STAGE}" include lib
 rm -rf "${STAGE}"
 
 (cd "${DIST_DIR}" && sha256sum "${ARCHIVE}" > SHA256SUMS.txt && cat SHA256SUMS.txt)

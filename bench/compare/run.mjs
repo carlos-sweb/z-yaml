@@ -23,9 +23,7 @@ const CASE_IDS = [
 ];
 
 const ENGINES = [
-  { id: 'zyaml_doc',   label: 'zyaml_doc', cmd: path.join(binDir, 'zyaml_xbench'),    args: [corpusDir, '--mode', 'doc'] },
-  { id: 'zyaml_gpa',   label: 'zyaml_gpa', cmd: path.join(binDir, 'zyaml_xbench'),    args: [corpusDir, '--mode', 'gpa'] },
-  { id: 'zyaml_arena', label: 'zyaml_arn', cmd: path.join(binDir, 'zyaml_xbench'),    args: [corpusDir, '--mode', 'arena'] },
+  { id: 'zyaml_doc',   label: 'zyaml',     cmd: path.join(binDir, 'zyaml_xbench'),    args: [corpusDir] },
   { id: 'libyaml',     label: 'libyaml',   cmd: path.join(binDir, 'libyaml_bench'),   args: [corpusDir] },
   { id: 'rapidyaml',   label: 'rapidyaml', cmd: path.join(binDir, 'rapidyaml_bench'), args: [corpusDir] },
   { id: 'yaml_rs',     label: 'yaml_rs',   cmd: path.join(binDir, 'yaml_rs_bench'),   args: [corpusDir] },
